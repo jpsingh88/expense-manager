@@ -492,8 +492,8 @@ function doPost(e) {
     const INCOME_CATEGORIES = ['Salary', 'Consulting', 'Dividends', 'Interest', 'Rental Income', 'Government Benefit', 'Other Income'];
     const CATEGORY_BUDGETS = { 'Food': 700, 'Household': 1850, 'Utilities': 300, 'Automobile': 350, 'Personal': 250, 'Entertainment': 120 };
 
-    const todayISO = () => new Date().toISOString().slice(0, 10);
-    const curYM = () => new Date().toISOString().slice(0, 7);
+    const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+    const curYM = () => todayISO().slice(0, 7);
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
     const EMPTY_STATE = { gasUrl: '', gasToken: '', transactions: [], directory: [], investments: [] };
@@ -550,30 +550,57 @@ function doPost(e) {
       }
       if (!silent) showToast('Syncing from Google Sheet...');
       try {
-        const res = await fetch(`${state.gasUrl}?token=${encodeURIComponent(state.gasToken)}`);
+        const res = await fetch(`${state.gasUrl}?token=${encodeURIComponent(state.gasToken)}`, { cache: 'no-store' });
         const json = await res.json();
         if (json.error) { showToast('Sync error: ' + json.error); return; }
         const data = json.data || {};
         const txs = [];
-        const mapRows = (rows, type) => {
-          for (let i = 1; i < (rows || []).length; i++) {
+
+        const findCol = (hdr, keys, fallback) => {
+          for (const k of keys) {
+            const idx = hdr.findIndex(h => h.includes(k));
+            if (idx !== -1) return idx;
+          }
+          return fallback;
+        };
+
+        const mapRows = (rows, defaultType) => {
+          if (!rows || rows.length < 2) return;
+          const hdr = rows[0].map(h => String(h || '').trim().toLowerCase());
+          const iId = findCol(hdr, ['id'], -1);
+          const iDate = findCol(hdr, ['date'], 1);
+          const iAmt = findCol(hdr, ['amount'], 5);
+          const iEnt = findCol(hdr, ['payee', 'payer'], 2);
+          const iCat = findCol(hdr, ['category'], 3);
+          const iMode = findCol(hdr, ['mode', 'method'], 4);
+          const iType = findCol(hdr, ['type'], -1);
+          const iStat = findCol(hdr, ['status'], -1);
+          const iNote = findCol(hdr, ['note', 'desc'], -1);
+
+          for (let i = 1; i < rows.length; i++) {
             const r = rows[i];
-            if (!r || r.length < 6) continue;
-            const date = normDateCell(r[1]);
-            const amt = Math.abs(parseFloat(r[5]));
+            if (!r || r.length < 3) continue;
+            const date = normDateCell(r[iDate]);
+            const amt = Math.abs(parseFloat(r[iAmt]));
             if (!date || isNaN(amt)) continue;
+            let type = defaultType;
+            if (iType !== -1 && r[iType]) {
+              const tv = String(r[iType]).trim().toLowerCase();
+              if (tv === 'income' || tv === 'refund' || tv === 'expense') type = tv;
+            }
             txs.push({
-              id: String(r[0] || ('gs_' + type + '_' + i)),
+              id: iId !== -1 && r[iId] ? String(r[iId]) : ('gs_' + type + '_' + i),
               type, date,
-              entity: String(r[2] || 'Unknown'),
-              category: String(r[3] || 'Other'),
-              mode: String(r[4] || 'Credit Card'),
+              entity: String(r[iEnt] || 'Unknown').trim(),
+              category: String(r[iCat] || 'Other').trim(),
+              mode: String(r[iMode] || 'Credit Card').trim(),
               amount: amt,
-              status: r.length >= 8 ? String(r[6] || 'Cleared') : 'Cleared',
-              notes: r.length >= 8 ? String(r[7] || '') : String(r[6] || '')
+              status: iStat !== -1 && r[iStat] ? String(r[iStat]).trim() : 'Cleared',
+              notes: iNote !== -1 && r[iNote] ? String(r[iNote]).trim() : ''
             });
           }
         };
+
         mapRows(data.Expenses, 'expense');
         mapRows(data.Income, 'income');
         mapRows(data.Refunds, 'refund');
@@ -588,21 +615,38 @@ function doPost(e) {
         }
 
         const dirs = [];
+        const seenDir = new Set();
         for (let i = 1; i < (data.Payee_Payer_DB || []).length; i++) {
           const r = data.Payee_Payer_DB[i];
           if (!r || !r[1]) continue;
           const dt = String(r[0]).toLowerCase().includes('inc') || String(r[0]).toLowerCase().includes('payer') ? 'income' : 'expense';
-          dirs.push({ id: 'dir_' + i, type: dt, name: String(r[1]), category: String(r[2] || 'Other'), mode: String(r[3] || 'Credit Card') });
+          const name = String(r[1]).trim();
+          const key = dt + '|' + name.toLowerCase();
+          if (!seenDir.has(key)) {
+            seenDir.add(key);
+            dirs.push({ id: 'dir_' + i, type: dt, name, category: String(r[2] || 'Other').trim(), mode: String(r[3] || 'Credit Card').trim() });
+          }
         }
+
+        // Auto-populate Payee/Payer directory from pulled transactions if missing from Payee_Payer_DB
+        txs.forEach((t, idx) => {
+          if (!t.entity || t.entity === 'Unknown') return;
+          const dt = t.type === 'income' ? 'income' : 'expense';
+          const key = dt + '|' + t.entity.toLowerCase();
+          if (!seenDir.has(key)) {
+            seenDir.add(key);
+            dirs.push({ id: 'dir_tx_' + idx, type: dt, name: t.entity, category: t.category || 'Other', mode: t.mode || 'Credit Card' });
+          }
+        });
 
         if (txs.length) state.transactions = txs;
         if (invs.length) state.investments = invs;
         if (dirs.length) state.directory = dirs;
         saveState(); renderAll();
-        showToast(`Synced ${txs.length} transactions from Google Sheet!`);
+        if (!silent) showToast(`Synced ${txs.length} transactions & ${dirs.length} payees!`);
       } catch (err) {
         console.error(err);
-        showToast('Could not pull data. Re-deploy Apps Script with doGet.');
+        if (!silent) showToast('Could not pull data. Re-deploy Apps Script with doGet.');
       }
     }
 
