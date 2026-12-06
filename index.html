@@ -431,8 +431,10 @@
           </div>
           <div class="flex flex-wrap gap-2">
             <button id="btnSaveGasUrl" type="button" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition">Save &amp; Pull from Sheet</button>
+            <button id="btnPrepHomeScreen" type="button" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs sm:text-sm font-semibold transition">Pin Credentials for Home Screen</button>
             <button id="btnClearAll" type="button" class="px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs sm:text-sm font-medium transition">Clear Local Data</button>
           </div>
+          <p class="text-[11px] text-slate-500">On iOS/Android: tap <strong>Pin Credentials for Home Screen</strong> first, then tap <strong>Add to Home Screen</strong> so your icon keeps your sync credentials automatically.</p>
         </div>
 
         <div class="lg:col-span-6 glass-card rounded-2xl p-4 sm:p-5 space-y-3">
@@ -1054,11 +1056,45 @@ function doPost(e) {
       document.getElementById('gasTokenInput').value = Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
     });
 
+    function pinCredentialsToHash() {
+      if (!state.gasUrl || !state.gasToken) return false;
+      try {
+        const encoded = btoa(unescape(encodeURIComponent(JSON.stringify({ u: state.gasUrl, t: state.gasToken }))));
+        history.replaceState(null, '', '#cfg=' + encoded);
+        return true;
+      } catch (e) { return false; }
+    }
+
+    function readCredentialsFromHash() {
+      try {
+        if (location.hash && location.hash.startsWith('#cfg=')) {
+          const raw = decodeURIComponent(escape(atob(location.hash.slice(5))));
+          const obj = JSON.parse(raw);
+          if (obj && obj.u && obj.t) {
+            state.gasUrl = obj.u;
+            state.gasToken = obj.t;
+            saveState();
+          }
+        }
+      } catch (e) {}
+    }
+
     document.getElementById('btnSaveGasUrl').addEventListener('click', async () => {
       state.gasUrl = document.getElementById('gasUrlInput').value.trim();
       state.gasToken = document.getElementById('gasTokenInput').value.trim();
-      saveState(); renderSyncStatus();
+      saveState(); pinCredentialsToHash(); renderSyncStatus();
       if (state.gasUrl && state.gasToken) await pullFromGoogleSheet(false);
+    });
+
+    document.getElementById('btnPrepHomeScreen').addEventListener('click', () => {
+      state.gasUrl = document.getElementById('gasUrlInput').value.trim();
+      state.gasToken = document.getElementById('gasTokenInput').value.trim();
+      saveState();
+      if (pinCredentialsToHash()) {
+        showToast('Ready! Now tap Share -> Add to Home Screen.');
+      } else {
+        showToast('Enter URL & Token first.');
+      }
     });
 
     document.getElementById('btnCopyGasCode').addEventListener('click', () => {
@@ -1077,6 +1113,7 @@ function doPost(e) {
       saveState(); renderAll(); showToast('All local data cleared.');
     });
 
+    readCredentialsFromHash();
     document.getElementById('txDate').value = todayISO();
     setFormType('expense');
     renderAll();
