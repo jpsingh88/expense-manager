@@ -170,9 +170,16 @@
             <h2 class="text-base font-bold text-slate-900">Net Spending by Category</h2>
             <span class="text-xs px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 font-medium">Cut-Down Watch</span>
           </div>
-          <p id="catChartSub" class="text-xs text-slate-500 mb-3">Expenses minus refunds for selected month</p>
+          <p id="catChartSub" class="text-xs text-slate-500 mb-3">Tap any slice or bar below to see payees in that category</p>
           <div class="relative h-60"><canvas id="chartCategoryDonut"></canvas></div>
           <div id="cutDownList" class="mt-4 space-y-2.5"></div>
+          <div id="catDrilldown" class="hidden mt-4 pt-3 border-t border-slate-200">
+            <div class="flex items-center justify-between mb-2">
+              <h3 id="catDrillTitle" class="text-xs font-bold text-slate-900">Category Breakdown</h3>
+              <button id="btnCloseDrill" type="button" class="text-[11px] font-semibold text-slate-500 hover:text-slate-800">Close</button>
+            </div>
+            <div id="catDrillList" class="space-y-1.5 max-h-48 overflow-y-auto"></div>
+          </div>
         </div>
 
         <div class="lg:col-span-7 glass-card rounded-2xl p-4 sm:p-5 flex flex-col">
@@ -393,7 +400,10 @@
             <div><label for="dirType" class="block text-xs font-semibold text-slate-700 mb-1">Type</label><select id="dirType" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm bg-white"><option value="expense">Payee (Expense / Refund)</option><option value="income">Payer (Income)</option></select></div>
             <div><label for="dirName" class="block text-xs font-semibold text-slate-700 mb-1">Payee / Payer Name</label><input id="dirName" required placeholder="e.g. Costco" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm" /></div>
             <div><label for="dirCategory" class="block text-xs font-semibold text-slate-700 mb-1">Default Category</label><input id="dirCategory" required placeholder="e.g. Food or Salary" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm" /></div>
-            <div><label for="dirMode" class="block text-xs font-semibold text-slate-700 mb-1">Default Payment Mode</label><select id="dirMode" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm bg-white"><option value="Credit Card">Credit Card</option><option value="Debit Card">Debit Card</option><option value="Cash">Cash</option><option value="Electronic Transfer">Electronic Transfer</option><option value="Direct Deposit">Direct Deposit</option><option value="Check">Check</option></select></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label for="dirMode" class="block text-xs font-semibold text-slate-700 mb-1">Payment Mode</label><select id="dirMode" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm bg-white"><option value="Credit Card">Credit Card</option><option value="Debit Card">Debit Card</option><option value="Cash">Cash</option><option value="Electronic Transfer">Electronic Transfer</option><option value="Direct Deposit">Direct Deposit</option><option value="Check">Check</option></select></div>
+              <div><label for="dirAmount" class="block text-xs font-semibold text-slate-700 mb-1">Fixed Amt ($)</label><input id="dirAmount" type="number" inputmode="decimal" step="0.01" min="0" placeholder="Optional" class="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-base sm:text-sm" /></div>
+            </div>
             <button type="submit" id="dirSubmitBtn" class="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition">Save to Directory</button>
           </form>
         </div>
@@ -405,7 +415,7 @@
           </div>
           <div class="overflow-x-auto max-h-[500px] overflow-y-auto">
             <table class="w-full text-left text-xs sm:text-sm">
-              <thead class="sticky top-0 bg-white"><tr class="border-b border-slate-200 text-slate-500 text-xs"><th class="py-2 pr-3 font-medium">Type</th><th class="py-2 pr-3 font-medium">Name</th><th class="py-2 pr-3 font-medium">Category</th><th class="py-2 pr-3 font-medium">Mode</th><th class="py-2 text-right font-medium">Action</th></tr></thead>
+              <thead class="sticky top-0 bg-white"><tr class="border-b border-slate-200 text-slate-500 text-xs"><th class="py-2 pr-3 font-medium">Type</th><th class="py-2 pr-3 font-medium">Name</th><th class="py-2 pr-3 font-medium">Category</th><th class="py-2 pr-3 font-medium">Mode</th><th class="py-2 pr-3 text-right font-medium">Fixed $</th><th class="py-2 text-right font-medium">Action</th></tr></thead>
               <tbody id="directoryBody" class="divide-y divide-slate-100"></tbody>
             </table>
           </div>
@@ -476,7 +486,27 @@ function doPost(e) {
       return ContentService.createTextOutput(JSON.stringify({error: 'Invalid sheet'})).setMimeType(ContentService.MimeType.JSON);
     }
     var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(payload.sheet);
-    if (sheet &amp;&amp; Array.isArray(payload.row)) {
+    if (!sheet) return ContentService.createTextOutput(JSON.stringify({error: 'Sheet missing'})).setMimeType(ContentService.MimeType.JSON);
+
+    var action = payload.action || 'append';
+    if (action === 'delete' &amp;&amp; payload.id) {
+      var vals = sheet.getDataRange().getValues();
+      for (var i = vals.length - 1; i >= 1; i--) {
+        if (String(vals[i][0]) === String(payload.id)) {
+          sheet.deleteRow(i + 1);
+          break;
+        }
+      }
+    } else if (action === 'update' &amp;&amp; payload.id &amp;&amp; Array.isArray(payload.row)) {
+      var valsU = sheet.getDataRange().getValues();
+      var cleanRow = payload.row.map(sanitizeCell);
+      for (var j = 1; j < valsU.length; j++) {
+        if (String(valsU[j][0]) === String(payload.id)) {
+          sheet.getRange(j + 1, 1, 1, cleanRow.length).setValues([cleanRow]);
+          break;
+        }
+      }
+    } else if (Array.isArray(payload.row)) {
       sheet.appendRow(payload.row.map(sanitizeCell));
     }
     return ContentService.createTextOutput(JSON.stringify({status: 'ok'})).setMimeType(ContentService.MimeType.JSON);
@@ -527,12 +557,12 @@ function doPost(e) {
       window._toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
     }
 
-    async function syncToGoogleSheet(sheetName, rowArray) {
+    async function syncToGoogleSheet(sheetName, rowArray, action = 'append', id = null) {
       if (!state.gasUrl || !state.gasToken) return;
       try {
         await fetch(state.gasUrl, {
           method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify({ token: state.gasToken, sheet: sheetName, row: rowArray })
+          body: JSON.stringify({ token: state.gasToken, sheet: sheetName, action, id, row: rowArray })
         });
       } catch (err) { console.warn('Sync warning:', err); }
     }
@@ -626,7 +656,8 @@ function doPost(e) {
           const key = dt + '|' + name.toLowerCase();
           if (!seenDir.has(key)) {
             seenDir.add(key);
-            dirs.push({ id: 'dir_' + i, type: dt, name, category: String(r[2] || 'Other').trim(), mode: String(r[3] || 'Credit Card').trim() });
+            const defAmt = parseFloat(r[4]);
+            dirs.push({ id: 'dir_' + i, type: dt, name, category: String(r[2] || 'Other').trim(), mode: String(r[3] || 'Credit Card').trim(), defaultAmount: !isNaN(defAmt) && defAmt > 0 ? defAmt : '' });
           }
         }
 
@@ -723,6 +754,12 @@ function doPost(e) {
       if (match) {
         if ([...document.getElementById('txCategory').options].some(o => o.value === match.category)) document.getElementById('txCategory').value = match.category;
         if ([...document.getElementById('txMode').options].some(o => o.value === match.mode)) document.getElementById('txMode').value = match.mode;
+        if (match.defaultAmount && Number(match.defaultAmount) > 0 && !document.getElementById('txEditId').value) {
+          document.getElementById('txAmount').value = Number(match.defaultAmount).toFixed(2);
+          hint.textContent = 'Auto-filled Category, Payment Mode & Fixed Amount from your database.';
+        } else {
+          hint.textContent = 'Auto-filled Category & Payment Mode from your database.';
+        }
         hint.classList.remove('hidden');
       } else {
         hint.classList.add('hidden');
@@ -733,6 +770,23 @@ function doPost(e) {
       const [y, m] = ym.split('-').map(Number);
       const d = new Date(y, m - 1 + delta, 1);
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function showCategoryDrilldown(cat) {
+      const byPayee = {};
+      const counts = {};
+      state.transactions.forEach(t => {
+        if (!t.date.startsWith(selectedMonth) || t.category !== cat || t.type === 'income') return;
+        const delta = t.type === 'refund' ? -Number(t.amount) : Number(t.amount);
+        byPayee[t.entity] = (byPayee[t.entity] || 0) + delta;
+        counts[t.entity] = (counts[t.entity] || 0) + 1;
+      });
+      const rows = Object.entries(byPayee).sort((a, b) => b[1] - a[1]);
+      document.getElementById('catDrillTitle').textContent = `${cat} — Payees (${selectedMonth})`;
+      document.getElementById('catDrillList').innerHTML = rows.length === 0
+        ? '<p class="text-xs text-slate-400">No entries.</p>'
+        : rows.map(([p, amt]) => `<div class="flex items-center justify-between text-xs py-1 px-2 rounded bg-slate-50"><span class="font-medium text-slate-800">${esc(p)} <span class="text-slate-400">(${counts[p]}x)</span></span><span class="font-bold text-rose-600">${fmt(amt)}</span></div>`).join('');
+      document.getElementById('catDrilldown').classList.remove('hidden');
     }
 
     function renderDashboard() {
@@ -776,18 +830,28 @@ function doPost(e) {
       const sortedCats = Object.entries(catTotals).filter(([,v]) => v > 0).sort((a, b) => b[1] - a[1]);
       document.getElementById('cutDownList').innerHTML = sortedCats.length === 0
         ? `<p class="text-xs text-slate-400">No expenses logged for ${esc(monthLabel)}.</p>`
-        : sortedCats.slice(0, 4).map(([cat, val]) => {
+        : sortedCats.slice(0, 5).map(([cat, val]) => {
             const cap = CATEGORY_BUDGETS[cat] || 300;
             const pct = Math.min(100, Math.round((val / cap) * 100));
             const over = val > cap;
-            return `<div><div class="flex justify-between text-xs mb-1"><span class="font-medium text-slate-700">${esc(cat)} ${over ? '<span class="text-rose-600 font-semibold">(Cut down)</span>' : ''}</span><span class="font-semibold text-slate-800">${fmt(val)} / ${fmt(cap)}</span></div><div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden"><div class="h-full rounded-full ${over ? 'bg-rose-500' : 'bg-indigo-500'}" style="width:${pct}%"></div></div></div>`;
+            return `<button type="button" data-drill-cat="${esc(cat)}" class="w-full text-left p-1.5 -mx-1.5 rounded-lg hover:bg-slate-50 active:bg-slate-100 transition"><div class="flex justify-between text-xs mb-1"><span class="font-medium text-slate-700">${esc(cat)} ${over ? '<span class="text-rose-600 font-semibold">(Cut down)</span>' : ''}</span><span class="font-semibold text-slate-800">${fmt(val)} / ${fmt(cap)} &rsaquo;</span></div><div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden"><div class="h-full rounded-full ${over ? 'bg-rose-500' : 'bg-indigo-500'}" style="width:${pct}%"></div></div></button>`;
           }).join('');
+      document.querySelectorAll('[data-drill-cat]').forEach(btn => btn.addEventListener('click', () => showCategoryDrilldown(btn.dataset.drillCat)));
 
       if (charts.donut) charts.donut.destroy();
       charts.donut = new Chart(document.getElementById('chartCategoryDonut'), {
         type: 'doughnut',
-        data: { labels: sortedCats.length ? sortedCats.map(c => c[0]) : ['No Data'], datasets: [{ data: sortedCats.length ? sortedCats.map(c => c[1]) : [1], backgroundColor: sortedCats.length ? ['#f43f5e','#6366f1','#10b981','#f59e0b','#06b6d4','#8b5cf6'] : ['#e2e8f0'], borderWidth: 0 }] },
-        options: { responsive: true, maintainAspectRatio: false, cutout: '66%', plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } } }
+        data: { labels: sortedCats.length ? sortedCats.map(c => c[0]) : ['No Data'], datasets: [{ data: sortedCats.length ? sortedCats.map(c => c[1]) : [1], backgroundColor: sortedCats.length ? ['#f43f5e','#6366f1','#10b981','#f59e0b','#06b6d4','#8b5cf6','#ec4899'] : ['#e2e8f0'], borderWidth: 0 }] },
+        options: {
+          responsive: true, maintainAspectRatio: false, cutout: '66%',
+          onClick: (_evt, elems) => {
+            if (elems && elems.length && sortedCats.length) {
+              const cat = sortedCats[elems[0].index][0];
+              showCategoryDrilldown(cat);
+            }
+          },
+          plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } }
+        }
       });
 
       const monthsBack = { '6m': 6, '12m': 12, '2y': 24, '3y': 36, '4y': 48, '5y': 60 }[trendRange] || 6;
@@ -859,7 +923,16 @@ function doPost(e) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     };
 
-    window.deleteTx = function(id) { state.transactions = state.transactions.filter(t => t.id !== id); saveState(); renderAll(); showToast('Transaction removed.'); };
+    window.deleteTx = async function(id) {
+      const t = state.transactions.find(x => x.id === id);
+      state.transactions = state.transactions.filter(x => x.id !== id);
+      saveState(); renderAll();
+      if (t) {
+        const tab = t.type === 'income' ? 'Income' : t.type === 'refund' ? 'Refunds' : 'Expenses';
+        await syncToGoogleSheet(tab, null, 'delete', id);
+      }
+      showToast('Deleted & synced to Google Sheet.');
+    };
     function resetTxEdit() { document.getElementById('txEditId').value = ''; document.getElementById('txFormHeading').textContent = 'Log Transaction'; document.getElementById('btnCancelTxEdit').classList.add('hidden'); document.getElementById('txForm').reset(); document.getElementById('txDate').value = todayISO(); setFormType(currentFormType); }
 
     function renderInvestments() {
@@ -894,14 +967,14 @@ function doPost(e) {
       const rows = state.directory.filter(d => !q || d.name.toLowerCase().includes(q) || d.category.toLowerCase().includes(q));
       document.getElementById('directoryBody').innerHTML = rows.length === 0
         ? '<tr><td colspan="5" class="py-6 text-center text-xs text-slate-400">No saved payees or payers yet.</td></tr>'
-        : rows.map(d => `<tr><td class="py-2.5 pr-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${d.type === 'income' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${esc(d.type)}</span></td><td class="py-2.5 pr-3 font-medium text-slate-900">${esc(d.name)}</td><td class="py-2.5 pr-3 text-slate-600">${esc(d.category)}</td><td class="py-2.5 pr-3 text-slate-500">${esc(d.mode)}</td><td class="py-2.5 text-right whitespace-nowrap space-x-2"><button type="button" onclick="editDir('${esc(d.id)}')" class="text-xs text-indigo-600 font-medium">Edit</button><button type="button" onclick="deleteDir('${esc(d.id)}')" class="text-xs text-slate-400 hover:text-rose-600">Del</button></td></tr>`).join('');
+        : rows.map(d => `<tr><td class="py-2.5 pr-3"><span class="px-2 py-0.5 rounded-full text-[11px] font-semibold ${d.type === 'income' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${esc(d.type)}</span></td><td class="py-2.5 pr-3 font-medium text-slate-900">${esc(d.name)}</td><td class="py-2.5 pr-3 text-slate-600">${esc(d.category)}</td><td class="py-2.5 pr-3 text-slate-500">${esc(d.mode)}</td><td class="py-2.5 pr-3 text-right font-semibold text-slate-700">${d.defaultAmount ? fmt(Number(d.defaultAmount)) : '-'}</td><td class="py-2.5 text-right whitespace-nowrap space-x-2"><button type="button" onclick="editDir('${esc(d.id)}')" class="text-xs text-indigo-600 font-medium">Edit</button><button type="button" onclick="deleteDir('${esc(d.id)}')" class="text-xs text-slate-400 hover:text-rose-600">Del</button></td></tr>`).join('');
     }
 
     window.editDir = function(id) {
       const d = state.directory.find(x => x.id === id); if (!d) return;
       document.getElementById('dirEditId').value = d.id; document.getElementById('dirFormHeading').textContent = 'Edit Payee / Payer';
       document.getElementById('btnCancelDirEdit').classList.remove('hidden'); document.getElementById('dirSubmitBtn').textContent = 'Update Directory Entry';
-      document.getElementById('dirType').value = d.type; document.getElementById('dirName').value = d.name; document.getElementById('dirCategory').value = d.category; document.getElementById('dirMode').value = d.mode;
+      document.getElementById('dirType').value = d.type; document.getElementById('dirName').value = d.name; document.getElementById('dirCategory').value = d.category; document.getElementById('dirMode').value = d.mode; document.getElementById('dirAmount').value = d.defaultAmount || '';
     };
     window.deleteDir = function(id) { state.directory = state.directory.filter(d => d.id !== id); saveState(); renderAll(); showToast('Removed.'); };
     function resetDirEdit() { document.getElementById('dirEditId').value = ''; document.getElementById('dirFormHeading').textContent = 'Add New Payee / Payer'; document.getElementById('btnCancelDirEdit').classList.add('hidden'); document.getElementById('dirSubmitBtn').textContent = 'Save to Directory'; document.getElementById('dirForm').reset(); }
@@ -979,6 +1052,7 @@ function doPost(e) {
     document.getElementById('formTypeExpense').addEventListener('click', () => setFormType('expense'));
     document.getElementById('formTypeRefund').addEventListener('click', () => setFormType('refund'));
     document.getElementById('formTypeIncome').addEventListener('click', () => setFormType('income'));
+    document.getElementById('btnCloseDrill').addEventListener('click', () => document.getElementById('catDrilldown').classList.add('hidden'));
     document.getElementById('btnCancelTxEdit').addEventListener('click', resetTxEdit);
     document.getElementById('btnCancelDirEdit').addEventListener('click', resetDirEdit);
     document.getElementById('txEntityInput').addEventListener('focus', () => renderEntityDropdown(true));
@@ -999,44 +1073,60 @@ function doPost(e) {
     document.getElementById('csvFileInput2').addEventListener('change', e => handleCsvImport(e.target.files[0]));
     ['projIncome', 'projExpense', 'projReturn'].forEach(id => document.getElementById(id).addEventListener('input', renderProjections));
 
+    let txSubmitting = false;
     document.getElementById('txForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      const editId = document.getElementById('txEditId').value;
-      const entity = document.getElementById('txEntityInput').value.trim(), amount = parseFloat(document.getElementById('txAmount').value);
-      const date = document.getElementById('txDate').value, category = document.getElementById('txCategory').value;
-      const mode = document.getElementById('txMode').value, status = document.getElementById('txStatus').value, notes = document.getElementById('txNotes').value.trim();
+      if (txSubmitting) return;
+      txSubmitting = true;
+      const subBtn = document.getElementById('txSubmitBtn');
+      const prevTxt = subBtn.textContent;
+      subBtn.disabled = true; subBtn.textContent = 'Saving...';
+      try {
+        const editId = document.getElementById('txEditId').value;
+        const entity = document.getElementById('txEntityInput').value.trim(), amount = parseFloat(document.getElementById('txAmount').value);
+        const date = document.getElementById('txDate').value, category = document.getElementById('txCategory').value;
+        const mode = document.getElementById('txMode').value, status = document.getElementById('txStatus').value, notes = document.getElementById('txNotes').value.trim();
+        const targetTab = currentFormType === 'income' ? 'Income' : currentFormType === 'refund' ? 'Refunds' : 'Expenses';
 
-      if (editId) {
-        const idx = state.transactions.findIndex(x => x.id === editId);
-        if (idx !== -1) state.transactions[idx] = { id: editId, type: currentFormType, date, entity, category, mode, status, amount, notes };
-        saveState(); resetTxEdit(); renderAll(); showToast('Transaction updated!'); return;
-      }
+        if (editId) {
+          const idx = state.transactions.findIndex(x => x.id === editId);
+          if (idx !== -1) state.transactions[idx] = { id: editId, type: currentFormType, date, entity, category, mode, status, amount, notes };
+          saveState(); resetTxEdit(); renderAll();
+          await syncToGoogleSheet(targetTab, [editId, date, entity, category, mode, amount, status, notes], 'update', editId);
+          showToast('Transaction updated!'); return;
+        }
 
-      const id = 'tx_' + Date.now();
-      state.transactions.push({ id, type: currentFormType, date, entity, category, mode, status, amount, notes });
-      const dirType = currentFormType === 'income' ? 'income' : 'expense';
-      const existing = state.directory.find(d => d.type === dirType && d.name.toLowerCase() === entity.toLowerCase());
-      if (existing) { existing.category = category; existing.mode = mode; }
-      else {
-        state.directory.push({ id: 'dir_' + Date.now(), type: dirType, name: entity, category, mode });
-        await syncToGoogleSheet('Payee_Payer_DB', [dirType, entity, category, mode]);
+        const id = 'tx_' + Date.now();
+        state.transactions.push({ id, type: currentFormType, date, entity, category, mode, status, amount, notes });
+        const dirType = currentFormType === 'income' ? 'income' : 'expense';
+        const existing = state.directory.find(d => d.type === dirType && d.name.toLowerCase() === entity.toLowerCase());
+        if (existing) { existing.category = category; existing.mode = mode; }
+        else {
+          state.directory.push({ id: 'dir_' + Date.now(), type: dirType, name: entity, category, mode, defaultAmount: '' });
+          await syncToGoogleSheet('Payee_Payer_DB', [dirType, entity, category, mode, '']);
+        }
+        saveState(); resetTxEdit(); renderAll();
+        await syncToGoogleSheet(targetTab, [id, date, entity, category, mode, amount, status, notes]);
+        showToast(`${currentFormType} saved${state.gasUrl ? ' & synced' : ''}!`);
+      } finally {
+        txSubmitting = false; subBtn.disabled = false; subBtn.textContent = prevTxt;
       }
-      const targetTab = currentFormType === 'income' ? 'Income' : currentFormType === 'refund' ? 'Refunds' : 'Expenses';
-      await syncToGoogleSheet(targetTab, [id, date, entity, category, mode, amount, status, notes]);
-      saveState(); resetTxEdit(); renderAll(); showToast(`${currentFormType} saved${state.gasUrl ? ' & synced' : ''}!`);
     });
 
     document.getElementById('dirForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       const editId = document.getElementById('dirEditId').value, type = document.getElementById('dirType').value;
       const name = document.getElementById('dirName').value.trim(), category = document.getElementById('dirCategory').value.trim(), mode = document.getElementById('dirMode').value;
+      const amtRaw = parseFloat(document.getElementById('dirAmount').value);
+      const defaultAmount = !isNaN(amtRaw) && amtRaw > 0 ? amtRaw : '';
       if (editId) {
         const idx = state.directory.findIndex(x => x.id === editId);
-        if (idx !== -1) state.directory[idx] = { id: editId, type, name, category, mode };
+        if (idx !== -1) state.directory[idx] = { id: editId, type, name, category, mode, defaultAmount };
+        await syncToGoogleSheet('Payee_Payer_DB', [type, name, category, mode, defaultAmount]);
         showToast('Directory entry updated!');
       } else {
-        state.directory.push({ id: 'dir_' + Date.now(), type, name, category, mode });
-        await syncToGoogleSheet('Payee_Payer_DB', [type, name, category, mode]);
+        state.directory.push({ id: 'dir_' + Date.now(), type, name, category, mode, defaultAmount });
+        await syncToGoogleSheet('Payee_Payer_DB', [type, name, category, mode, defaultAmount]);
         showToast('Added to Payee/Payer database!');
       }
       saveState(); resetDirEdit(); renderAll();
